@@ -828,6 +828,20 @@ static void setprogname(const char * const title)
 }
 #endif
 
+static int writeAll(int fd, const char *line, size_t s)
+{
+    size_t out = 0;
+    while (out < s) {
+        int w = write(fd, &line[out], s - out);
+        if (w == -1 && errno != EINTR) {
+            return -1;
+        } else if (w > 0) {
+            out += w;
+        }
+    }
+    return 0;
+}
+
 static int getKernelDataSource(DataSource *source)
 {
 #ifdef HAVE_KLOGCTL
@@ -877,20 +891,11 @@ static int getKernelDataSource(DataSource *source)
             while ((s = klogctl(2, line, sizeof (line))) < 0 && errno == EINTR) {
                 continue;
             }
-            if (s == -1) {
-                loop = 0;
-                break;
-            }
             /* make sure we write the whole buffer into the pipe
                line parsing is done on the other end */
-            int out = 0;
-            while (out < s) {
-                int w = write(fdpipe[1], &line[out], s - out);
-                if (w == -1 && errno != EINTR) {
-                    loop = 0;
-                    break;
-                }
-                out += w;
+            if (s == -1 || writeAll(fdpipe[1], line, s)) {
+                loop = 0;
+                break;
             }
         }
         klogctl(7, NULL, 0);

@@ -853,6 +853,14 @@ static int getKernelDataSource(DataSource *source)
         char line[LINE_MAX];
         int s;
 
+        /* Close non-kernel sources */
+        for (DataSource *ds = data_sources; ds; ds = ds->next_source) {
+            if (ds->fd != -1) {
+                close(ds->fd);
+                ds->fd = -1;
+            }
+        }
+
         close(fdpipe[0]);
         signal(SIGUSR1, SIG_IGN);
         signal(SIGUSR2, SIG_IGN);

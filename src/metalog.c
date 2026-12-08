@@ -1213,7 +1213,11 @@ static int rotateLogFiles(const char * const directory, const int maxfiles,
         warnp("Unable to rotate [%s]", directory);
         return -1;
     }
+#ifdef HAVE_SCANDIRAT
+    foundlogs = scandirat(dirfd, ".", &dirent, oldlog_filter, oldlog_sorter);
+#else
     foundlogs = scandir(directory, &dirent, oldlog_filter, oldlog_sorter);
+#endif
     for (i = 0; i < foundlogs; i++) {
         if (i < foundlogs - maxfiles) {
             /* Delete excess logs */

@@ -1437,7 +1437,13 @@ static int writeLogLine(Output * const output, const char * const date,
                 return -5;
             }
             if (output->postrotate_cmd != NULL) {
-                spawnCommand(output->postrotate_cmd, date, prg, filename, output->dir_fd);
+                char *abs_path;
+                if (asprintf(&abs_path, "%s/%s", output->directory, filename) < 0 ) {
+                    warnp("Allocation failure preparing postrotate command");
+                    return -2;
+                }
+                spawnCommand(output->postrotate_cmd, date, prg, abs_path, -1);
+                free(abs_path);
             }
             rotateLogFiles(output->directory, output->dir_fd, output->maxfiles,
                            output->compress, output->compress_delay);

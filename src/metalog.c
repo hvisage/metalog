@@ -1200,20 +1200,16 @@ fail1:
 }
 #endif
 
-static int rotateLogFiles(const char * const directory, const int maxfiles,
-                          bool compress, int compress_delay)
+static int rotateLogFiles(const char * const directory, int dirfd,
+                          const int maxfiles, bool compress, int compress_delay)
 {
     struct dirent **dirent;
     int foundlogs;
     int ret = 0;
-    int dirfd;
     int i;
 
-    if ((dirfd = open(directory, O_DIRECTORY | O_RDONLY)) == -1) {
-        warnp("Unable to rotate [%s]", directory);
-        return -1;
-    }
 #ifdef HAVE_SCANDIRAT
+    (void) directory;
     foundlogs = scandirat(dirfd, ".", &dirent, oldlog_filter, oldlog_sorter);
 #else
     foundlogs = scandir(directory, &dirent, oldlog_filter, oldlog_sorter);
@@ -1232,7 +1228,6 @@ static int rotateLogFiles(const char * const directory, const int maxfiles,
         }
     }
     free(dirent);
-    close(dirfd);
 
     return ret;
 }
@@ -1444,7 +1439,7 @@ static int writeLogLine(Output * const output, const char * const date,
             if (output->postrotate_cmd != NULL) {
                 spawnCommand(output->postrotate_cmd, date, prg, filename, output->dir_fd);
             }
-            rotateLogFiles(output->directory, output->maxfiles,
+            rotateLogFiles(output->directory, output->dir_fd, output->maxfiles,
                            output->compress, output->compress_delay);
             unlinkat(output->dir_fd, OUTPUT_DIR_TIMESTAMP, 0);
 

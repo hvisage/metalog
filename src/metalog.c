@@ -32,7 +32,6 @@ static char* handle_rfc3164_format(int pri, const char *datebuf_safe, char *host
 static char* handle_rfc5424_format(int pri, const char *datebuf_safe, char *hostname, const char *prg_safe,
                                    const char *pid_safe, const char *info, bool print_hostname);
 static char* format_log_line(const char *format, ...);
-static char* allocate_log_line(size_t size);
 static LogFormat translate_log_format(const char * const format);
 
 
@@ -2340,27 +2339,17 @@ static char* handle_rfc5424_format(int pri, const char *datebuf_safe, char *host
 
 static char* format_log_line(const char *format, ...) {
     va_list args;
-    va_start(args, format);
-    size_t size = vsnprintf(NULL, 0, format, args) + 1;
-    va_end(args);
-
-    char *line = allocate_log_line(size);
-    if (line == NULL) {
-        return NULL;
-    }
+    char *line;
+    int size;
 
     va_start(args, format);
-    vsnprintf(line, size, format, args);
+    size = vasprintf(&line, format, args);
     va_end(args);
 
-    return line;
-}
-
-static char* allocate_log_line(size_t size) {
-    char *line = (char *)malloc(size);
-    if (line == NULL) {
-        err("Failed to allocate memory for log line");
+    if (size < 0) {
+      err("Error formatting log line");
     }
+
     return line;
 }
 

@@ -683,7 +683,7 @@ static int configParser(const char * const file)
     };
     ConfigBlock *cur_block = &default_block;
 
-    if ((fp = fopen(file, "r")) == NULL) {
+    if ((fp = fopen(file, "re")) == NULL) {
         warnp("Can't open the configuration file");
         return -2;
     }
@@ -726,7 +726,7 @@ static int configParser(const char * const file)
                 goto rtn;
             }
             sprintf(file_path, "%s/%s", config_dir, ep->d_name);
-            if ((fp2 = fopen(file_path, "r")) == NULL) {
+            if ((fp2 = fopen(file_path, "re")) == NULL) {
                 warnp("Can't open the config file %s", file_path);
                 retcode = -1;
                 free(file_path);
@@ -838,7 +838,7 @@ static int getKernelDataSource(DataSource *source)
 
 #ifdef HAVE_KLOGCTL
     /* larger buffers compared to a pipe() */
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fdpipe) < 0) {
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fdpipe) < 0) {
         warnp("Unable to create a pipe");
         close(source->fd);
         return -3;
@@ -853,6 +853,15 @@ static int getKernelDataSource(DataSource *source)
         char line[LINE_MAX];
         int s;
 
+        /* Close non-kernel sources */
+        for (DataSource *ds = data_sources; ds; ds = ds->next_source) {
+            if (ds->fd != -1) {
+                close(ds->fd);
+                ds->fd = -1;
+            }
+        }
+
+        close(fdpipe[0]);
         signal(SIGUSR1, SIG_IGN);
         signal(SIGUSR2, SIG_IGN);
         setpgid((pid_t) 0, pgid);
@@ -889,6 +898,7 @@ static int getKernelDataSource(DataSource *source)
 
         return 0;
     }
+    close(fdpipe[1]);
     source->fd = fdpipe[0];
 #else                                  /* !HAVE_KLOGCTL */
     {
@@ -910,7 +920,8 @@ static int getSyslogDataSource(DataSource *source)
     struct sockaddr_un sa;
     int fd;
 
-    if ((fd = socket(PF_UNIX, source->semantics = SOCK_DGRAM, 0)) < 0) {
+    source->semantics = SOCK_DGRAM;
+    if ((fd = socket(PF_UNIX, source->semantics | SOCK_CLOEXEC, 0)) < 0) {
         warnp("Unable to create a local socket");
         return -1;
     }
@@ -940,8 +951,8 @@ static int getDataSources(void)
     int count = 0;
 
     /* setup the signal handler pipe */
-    if (socketpair(AF_LOCAL, SOCK_STREAM, 0, dolog_queue) < 0) {
-        if (pipe(dolog_queue) < 0) {
+    if (socketpair(AF_LOCAL, SOCK_STREAM | SOCK_CLOEXEC, 0, dolog_queue) < 0) {
+        if (pipe2(dolog_queue, O_CLOEXEC) < 0) {
             warnp("Unable to create a pipe");
             return -4;
         }
@@ -1315,7 +1326,7 @@ static int writeLogLine(Output * const output, const char * const date,
             warnp("Path name too long for current in [%s]", output->directory);
             return -2;
         }
-        if ((fp = fopen(path, "a")) == NULL) {
+        if ((fp = fopen(path, "ae")) == NULL) {
             warnp("Unable to access [%s]", path);
             return -3;
         }
@@ -1325,10 +1336,10 @@ static int writeLogLine(Output * const output, const char * const date,
             fclose(fp);
             return -2;
         }
-        if ((fp_ts = fopen(path, "r")) == NULL) {
+        if ((fp_ts = fopen(path, "re")) == NULL) {
             recreate_ts:
             creatime = time(NULL);
-            if ((fp_ts = fopen(path, "w")) == NULL) {
+            if ((fp_ts = fopen(path, "we")) == NULL) {
                 warnp("Unable to write the timestamp [%s]", path);
                 fclose(fp);
                 return -3;
@@ -1493,7 +1504,9 @@ static int sendRemote(const char * const prg, const char * const pid,
     /* establish the socket to the remote host using all its resolved addresses */
     for (rp = host->result; rp != NULL; rp = rp->ai_next) {
         if (host->sock < 0) {
-            host->sock = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+            host->sock = socket(rp->ai_family,
+                                rp->ai_socktype | SOCK_CLOEXEC,
+                                rp->ai_protocol);
         }
         if (host->sock < 0) {
             continue;

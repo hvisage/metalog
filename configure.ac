@@ -68,6 +68,7 @@ AC_CHECK_FUNCS_ONCE(m4_flatten([
 	klogctl
 	setproctitle
 	setprogname
+	scandirat
 ]))
 
 dnl Conditional functionality

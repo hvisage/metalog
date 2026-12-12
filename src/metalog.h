@@ -117,6 +117,7 @@ typedef struct RemoteHost_ {
 typedef struct Output_ {
     char *directory;
     mode_t perms;
+    int dir_fd;
     FILE *fp;
     off_t size;
     off_t maxsize;
@@ -211,6 +212,7 @@ typedef struct ConfigBlock_ {
 #define DEFAULT_PERMS 0700
 #define OUTPUT_DIR_LOGFILES_PREFIX "log-"
 #define OUTPUT_DIR_LOGFILES_SUFFIX "%Y-%m-%d-%H:%M:%S"
+#define OUTPUT_DIR_LOGFILES_LONGEST_SUFFIX "+300000000000-01-01-00:00:00"
 #define COMPRESS_SUFFIX ".gz"
 #define COMPRESSED_REGEX "\\.(?:Z|gz|bz2|xz)$"
 #define CONFFILE_REGEX "\\.conf$"

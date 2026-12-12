@@ -338,6 +338,7 @@ static int parseLine(char * const line, ConfigBlock **cur_block,
                 free(logdir);
                 new_output->directory = NULL;
             }
+            new_output->dir_fd = -1;
             new_output->fp = NULL;
             new_output->perms = (*cur_block)->perms;
             new_output->size = (off_t) 0;
@@ -828,6 +829,39 @@ static void setprogname(const char * const title)
 }
 #endif
 
+static int writeAll(int fd, const char *line, size_t s)
+{
+    size_t out = 0;
+    while (out < s) {
+        int w = write(fd, &line[out], s - out);
+        if (w == -1 && errno != EINTR) {
+            return -1;
+        } else if (w > 0) {
+            out += w;
+        }
+    }
+    return 0;
+}
+
+static int readAll0(int fd, char *line, size_t s)
+{
+    size_t in = 0;
+    int r;
+    do {
+        r = read(fd, &line[in], s - in);
+        if (r == -1 && errno != EINTR) {
+            return -1;
+        } else if (r > 0) {
+            in += r;
+        }
+    } while (in < s && r != 0);
+    if (in < s) {
+        line[in] = '\0';
+        return 0;
+    }
+    return -1;
+}
+
 static int getKernelDataSource(DataSource *source)
 {
 #ifdef HAVE_KLOGCTL
@@ -877,20 +911,11 @@ static int getKernelDataSource(DataSource *source)
             while ((s = klogctl(2, line, sizeof (line))) < 0 && errno == EINTR) {
                 continue;
             }
-            if (s == -1) {
-                loop = 0;
-                break;
-            }
             /* make sure we write the whole buffer into the pipe
                line parsing is done on the other end */
-            int out = 0;
-            while (out < s) {
-                int w = write(fdpipe[1], &line[out], s - out);
-                if (w == -1 && errno != EINTR) {
-                    loop = 0;
-                    break;
-                }
-                out += w;
+            if (s == -1 || writeAll(fdpipe[1], line, s)) {
+                loop = 0;
+                break;
             }
         }
         klogctl(7, NULL, 0);
@@ -971,7 +996,8 @@ static int getDataSources(void)
 }
 
 static int spawnCommand(const char * const command, const char * const date,
-                        const char * const prg, const char * const info)
+                        const char * const prg, const char * const info,
+                        int dir)
 {
     pid_t pid;
 
@@ -982,6 +1008,10 @@ static int spawnCommand(const char * const command, const char * const date,
 
     pid = fork();
     if (pid == 0) {
+        if (dir != -1) {
+            fchdir(dir);
+            close(dir);
+        }
         execl(command, command, date, prg, info, (char *) NULL);
         _exit(127);
     }
@@ -1170,20 +1200,20 @@ fail1:
 }
 #endif
 
-static int rotateLogFiles(const char * const directory, const int maxfiles,
-                          bool compress, int compress_delay)
+static int rotateLogFiles(const char * const directory, int dirfd,
+                          const int maxfiles, bool compress, int compress_delay)
 {
     struct dirent **dirent;
     int foundlogs;
     int ret = 0;
-    int dirfd;
     int i;
 
-    if ((dirfd = open(directory, O_DIRECTORY | O_RDONLY)) == -1) {
-        warnp("Unable to rotate [%s]", directory);
-        return -1;
-    }
+#ifdef HAVE_SCANDIRAT
+    (void) directory;
+    foundlogs = scandirat(dirfd, ".", &dirent, oldlog_filter, oldlog_sorter);
+#else
     foundlogs = scandir(directory, &dirent, oldlog_filter, oldlog_sorter);
+#endif
     for (i = 0; i < foundlogs; i++) {
         if (i < foundlogs - maxfiles) {
             /* Delete excess logs */
@@ -1198,7 +1228,6 @@ static int rotateLogFiles(const char * const directory, const int maxfiles,
         }
     }
     free(dirent);
-    close(dirfd);
 
     return ret;
 }
@@ -1237,6 +1266,45 @@ static int rateLimit(RateLimiter * const rl)
     --rl->token_bucket;
 
     return 0; /* message is within limit */
+}
+
+static int readWriteTimestamp(Output *output)
+{
+    char ts_str[22]; /* Long enough for uint64_t + "\n\0" */
+    int fd = -1;
+    int ret;
+
+    if ((fd = openat(output->dir_fd, OUTPUT_DIR_TIMESTAMP, O_RDONLY)) == -1) {
+recreate_ts:
+        output->creatime = time(NULL);
+        if ((fd = openat(output->dir_fd, OUTPUT_DIR_TIMESTAMP,
+                         O_CREAT | O_TRUNC | O_WRONLY, 0666)) == -1 ||
+            ((size_t) snprintf(ts_str, sizeof ts_str, "%llu\n",
+                               (unsigned long long) output->creatime)) >= sizeof ts_str ||
+            writeAll(fd, ts_str, strlen(ts_str))) {
+
+            warnp("Unable to write the timestamp [%s/%s]", output->directory, OUTPUT_DIR_TIMESTAMP);
+            ret = -3;
+            goto finish;
+        }
+    }
+    else {
+        unsigned long long creatime_;
+
+        if (readAll0(fd, ts_str, sizeof ts_str) ||
+            sscanf(ts_str, "%llu", &creatime_) <= 0) {
+            /* Could not read timestamp from opened file so recreate it */
+            close(fd);
+            goto recreate_ts;
+        }
+        output->creatime = (time_t) creatime_;
+    }
+    ret = 0;
+finish:
+    if (fd != -1) {
+        close(fd);
+    }
+    return ret;
 }
 
 static int writeLogLine(Output * const output, const char * const date,
@@ -1301,67 +1369,38 @@ static int writeLogLine(Output * const output, const char * const date,
     }
     now = time(NULL);
     if (output->fp == NULL) {
-        struct stat st;
+        int fd;
         FILE *fp;
-        FILE *fp_ts;
-        time_t creatime;
-        char path[PATH_MAX];
 
-        testdir:
-        if (stat(output->directory, &st) < 0) {
+    testdir:
+        if (output->dir_fd == -1
+            && (output->dir_fd = open(output->directory, O_RDONLY |
+                                      O_DIRECTORY | O_CLOEXEC)) == -1) {
+            if (errno == ENOTDIR &&
+                unlink(output->directory) < 0) {
+                warnp("Can't unlink [%s]", output->directory);
+                return -1;
+            }
             if (mkdir(output->directory, output->perms) < 0) {
                 warnp("Can't create [%s]", output->directory);
                 return -1;
             }
-        }
-        else if (!S_ISDIR(st.st_mode)) {
-            if (unlink(output->directory) < 0) {
-                warnp("Can't unlink [%s]", output->directory);
-                return -1;
-            }
             goto testdir;
         }
-        if (snprintf(path, sizeof path, "%s/" OUTPUT_DIR_CURRENT,
-                     output->directory) < 0) {
-            warnp("Path name too long for current in [%s]", output->directory);
-            return -2;
+        if ((fd = openat(output->dir_fd, OUTPUT_DIR_CURRENT, O_WRONLY |
+                         O_CREAT | O_APPEND | O_CLOEXEC, 0666)) == -1) {
+            goto no_file;
         }
-        if ((fp = fopen(path, "ae")) == NULL) {
-            warnp("Unable to access [%s]", path);
-            return -3;
+        if ((fp = fdopen(fd, "a")) == NULL) {
+            close(fd);
+            goto no_file;
         }
-        if (snprintf(path, sizeof path, "%s/" OUTPUT_DIR_TIMESTAMP,
-                     output->directory) < 0) {
-            warnp("Path name too long for timestamp in [%s]", output->directory);
+        if (readWriteTimestamp(output) < 0) {
             fclose(fp);
-            return -2;
+            goto no_file;
         }
-        if ((fp_ts = fopen(path, "re")) == NULL) {
-            recreate_ts:
-            creatime = time(NULL);
-            if ((fp_ts = fopen(path, "we")) == NULL) {
-                warnp("Unable to write the timestamp [%s]", path);
-                fclose(fp);
-                return -3;
-            }
-            fprintf(fp_ts, "%llu\n", (unsigned long long) creatime);
-        }
-        else {
-            unsigned long long creatime_;
-
-            if (fscanf(fp_ts, "%llu", &creatime_) <= 0) {
-                fclose(fp_ts);
-                goto recreate_ts;
-            }
-            creatime = (time_t) creatime_;
-        }
-        if (fclose(fp_ts) != 0) {
-            warnp("Unable to close [%s]", path);
-            return -3;
-        }
-        output->creatime = creatime;
         if (output->maxtime) {
-            output->creatime -= (creatime % output->maxtime);
+            output->creatime -= (output->creatime % output->maxtime);
         }
         output->size = (off_t) ftell(fp);
         output->fp = fp;
@@ -1370,8 +1409,8 @@ static int writeLogLine(Output * const output, const char * const date,
         if (output->size >= output->maxsize ||
             now > (output->creatime + output->maxtime)) {
             struct tm *time_gm;
-            char path[PATH_MAX];
-            char newpath[PATH_MAX];
+            char filename[1 + sizeof OUTPUT_DIR_LOGFILES_PREFIX
+                          OUTPUT_DIR_LOGFILES_LONGEST_SUFFIX] = OUTPUT_DIR_LOGFILES_PREFIX;
 
             if (output->fp == NULL) {
                 warnf("Internal inconsistency");
@@ -1381,40 +1420,39 @@ static int writeLogLine(Output * const output, const char * const date,
                 warnp("Unable to find the current date");
                 return -4;
             }
-            if (snprintf(newpath, sizeof newpath, "%s/" OUTPUT_DIR_LOGFILES_PREFIX,
-                output->directory) < 0)
-            {
-                warnp("Path name too long for new path in [%s]", output->directory);
-                return -2;
-            }
-            if (strftime(newpath + strlen(newpath), sizeof newpath - strlen(newpath),
+            if (strftime(filename + strlen(filename), sizeof filename - strlen(filename),
                         OUTPUT_DIR_LOGFILES_SUFFIX, time_gm) == 0)
             {
                 warnp("Path name too long for new path in [%s]", output->directory);
                 return -2;
             }
-            if (snprintf(path, sizeof path, "%s/" OUTPUT_DIR_CURRENT,
-                        output->directory) < 0) {
-                warnp("Path name too long for current in [%s]", output->directory);
-                return -2;
-            }
             fclose(output->fp);
             output->fp = NULL;
-            if (rename(path, newpath) < 0 && unlink(path) < 0) {
-                warnp("Unable to rename [%s] to [%s]", path, newpath);
+            if (renameat(output->dir_fd, OUTPUT_DIR_CURRENT,
+                         output->dir_fd, filename) < 0 &&
+                unlinkat(output->dir_fd, OUTPUT_DIR_CURRENT, 0) < 0) {
+                warnp("Unable to rename [%s] to [%s] in %s", OUTPUT_DIR_CURRENT, filename, output->directory);
+                close(output->dir_fd);
+                output->dir_fd = -1;
                 return -5;
             }
             if (output->postrotate_cmd != NULL) {
-                spawnCommand(output->postrotate_cmd, date, prg, newpath);
+                char *abs_path;
+                if (asprintf(&abs_path, "%s/%s", output->directory, filename) < 0 ) {
+                    warnp("Allocation failure preparing postrotate command");
+                    return -2;
+                }
+                spawnCommand(output->postrotate_cmd, date, prg, abs_path, -1);
+                free(abs_path);
             }
-            rotateLogFiles(output->directory, output->maxfiles,
+            rotateLogFiles(output->directory, output->dir_fd, output->maxfiles,
                            output->compress, output->compress_delay);
-            if (snprintf(path, sizeof path, "%s/" OUTPUT_DIR_TIMESTAMP,
-                        output->directory) < 0) {
-                warnp("Path name too long for timestamp in [%s]", output->directory);
-                return -2;
-            }
-            unlink(path);
+            unlinkat(output->dir_fd, OUTPUT_DIR_TIMESTAMP, 0);
+
+            /* This is a reasonable time to force a re-resolve of log directory */
+            close(output->dir_fd);
+            output->dir_fd = -1;
+
             goto testdir;
         }
     }
@@ -1446,6 +1484,14 @@ static int writeLogLine(Output * const output, const char * const date,
     }
     free(line);
     return 0;
+
+no_file:
+    if (output->dir_fd != -1) {
+        close(output->dir_fd);
+        output->dir_fd = -1;
+    }
+    warnp("Unable to access [%s/%s]", output->directory, OUTPUT_DIR_CURRENT);
+    return -3;
 }
 
 /* send a line to a remote syslog server */
@@ -1787,7 +1833,7 @@ static int processLogLine(DataSource *source, const int logcode,
             }
         }
         if (block->command != NULL) {
-            spawnCommand(block->command, datebuf, prg, info);
+            spawnCommand(block->command, datebuf, prg, info, -1);
             if (block->brk)
                 do_break = true;
         }

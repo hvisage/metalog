@@ -2627,13 +2627,6 @@ static void parseOptions(int argc, char *argv[])
     }
 }
 
-static void checkRoot(void)
-{
-    if (geteuid() != (uid_t) 0) {
-        err("Sorry, you must be root to launch this program");
-    }
-}
-
 static void free_resources(void)
 {
         free_remote_hosts(remote_hosts);
@@ -2682,7 +2675,6 @@ int main(int argc, char *argv[])
         free_resources();
         err("Bad configuration file");
     }
-    checkRoot();
     setgroup();
     dodaemonize();
     setsignals();

@@ -164,6 +164,10 @@ Multiple \fBneg_regex\fR may be defined in a section, only one must match.
 Run specified program after a log file has been rotated.
 
 The program is passed the date, the program name ("metalog"), and the new logfile name.
+The current directory is changed to the log directory and the logfile name
+is relative to this.
+If an absolute path is required then the called program should resolve this,
+such as with \fB"$PWD/$3"\fP.
 .TP
 \fBprogram_regex\fR = \fI"perl compatible regular expression"\fR
 Similar to \fBprogram\fR, this is a regex that matches the program name to send

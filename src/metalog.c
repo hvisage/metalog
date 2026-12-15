@@ -1008,7 +1008,9 @@ static int spawnCommand(const char * const command, const char * const date,
     pid = fork();
     if (pid == 0) {
         if (dir != -1) {
-            fchdir(dir);
+            if (fchdir(dir) != 0) {
+                err("Failed to fchdir before spawning command \"%s\"", command);
+            }
             close(dir);
         }
         execl(command, command, date, prg, info, (char *) NULL);

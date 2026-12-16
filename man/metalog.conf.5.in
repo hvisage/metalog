@@ -105,7 +105,7 @@ remote log servers. The \fIname\fR part can be any string, but must be the same 
 Default is \fIlegacy_timestamp\fR. Log messages are written to filesystem or stdout with the
 defined format. Format options are: "legacy", "legacy_timestamp", "rfc3164" and "rfc5424"
 .TP
-\fBlog_severity\fr = \fI<number>\fR
+\fBlog_severity\fR = \fI<number>\fR
 Default is \fI0\fR. Log the severity level when logging in "legacy", "legacy_timestamp".
 The severity level will always be part of log entries when in "rfc3164" or "rfc5424".
 .TP

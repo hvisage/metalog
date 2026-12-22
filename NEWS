@@ -1,3 +1,12 @@
+* Version 20261222
+ - andy-bower:
+ -- limit fd inheritance to minimum required
+ -- allow metalog to get started by non-root user
+ -- complete the elimination of PATH_MAX
+ -- eliminate use of HOST_NAME_MAX
+ -- use relative path with postrotate_cmd arg <- Please check your postrotate scripts before updating!
+ -- fix incorrect roff font specifier in man page
+
 * Version 20260902
  - andy-bower:
  -- fix first send to remote host after re-resolve of address

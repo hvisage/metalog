@@ -643,7 +643,9 @@ static int conffile_filter(const struct dirent *ep)
 static int configParser(const char * const file)
 {
     char line[LINE_MAX];
+    struct dirent **dp = NULL;
     FILE *fp = NULL;
+    int count = 0; /* Number of included config files */
     pcre2_code *re_newblock;
     pcre2_code *re_newstmt;
     pcre2_code *re_comment;
@@ -705,8 +707,6 @@ static int configParser(const char * const file)
 
     /* read all config files of an eventually configured directory */
     if (retcode == 0 && config_dir != NULL) {
-        struct dirent **dp;
-        int count;
         int i;
 
         count = scandir(config_dir, &dp, conffile_filter, alphasort);
@@ -744,7 +744,6 @@ static int configParser(const char * const file)
             free(file_path);
             fclose(fp2);
         }
-        free(dp);
     }
 
  rtn:
@@ -761,6 +760,12 @@ static int configParser(const char * const file)
         pcre2_code_free(re_null);
     }
     fclose(fp);
+    if (count != -1) {
+        while (count--) {
+            free(dp[count]);
+        }
+        free(dp);
+    }
 
     return retcode;
 }
@@ -1227,8 +1232,11 @@ static int rotateLogFiles(const char * const directory, int dirfd,
             /* Compress old logs; ignore failures */
             compressLogFile(dirfd, dirent[i]->d_name);
         }
+        free(dirent[i]);
     }
-    free(dirent);
+    if (foundlogs != -1) {
+      free(dirent);
+    }
 
     return ret;
 }

@@ -1,3 +1,7 @@
+* Version 20161231
+ - andy-bower
+ -- fix memory leaks
+
 * Version 20261222
  - andy-bower:
  -- limit fd inheritance to minimum required
